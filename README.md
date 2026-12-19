@@ -1,14 +1,15 @@
 # mark
 
-<img width="1366" height="1052" alt="image" src="https://github.com/user-attachments/assets/a07debfc-3ae1-41e1-9038-e42cb7974a58" />
+<img width="1366" alt="The mark window: a strip of tabs, the bar under it, the contents sidebar, and a document with a diagram in it" src="assets/screenshot.png" />
 
 A Markdown viewer with exactly one job. `mark <file>` opens a window, renders
 that file, and stays out of the way.
 
 No editor, no preview pane, no browser tab. It reads the file, highlights the
-code, shows the images, and reloads when you save.
+code, shows the images, and reloads when you save. One window holds as many
+documents as you open, a tab each.
 
-The binary is about 4.7 MB and carries everything it needs: the stylesheet, the
+The binary is about 4.8 MB and carries everything it needs: the stylesheet, the
 page script, the two fonts, the diagram renderer and the formula renderer. There
 is no bundled browser, no frontend build step, and nothing written to disk at
 runtime.
@@ -239,6 +240,7 @@ mark <file>
   |-- render.rs     Markdown -> HTML   (comrak + syntect)
   |-- protocol.rs   the mark:// scheme (embedded assets + local files)
   |-- watcher.rs    filesystem watch -> live reload
+  |-- tabs.rs       the tabs a window holds: a history each, and which is shown
   |-- clipboard.rs  a copied diagram, held on the clipboard (GTK)
   |-- base64.rs     the pictures that cross into and out of the page as text
   '-- main.rs       window, webview, navigation history
@@ -282,6 +284,16 @@ message its shortcut sends, and no part of it has a route into Rust of its own.
 What it knows that the page does not — which file is open, and whether the
 history has anywhere left to go — travels down with the document itself rather
 than in a message of its own, so the two can never arrive out of order.
+
+There is one webview however many tabs there are. A tab is a history and a
+place to come back to, and nothing drawn: bringing one on screen reads its file
+and renders it again, the way a reload does, and only the document on screen is
+watched for changes. A webview per tab would switch without redrawing, at the
+price of a WebKit process each. What a tab is set to -- zoom, sidebar, measure,
+source view, find bar -- the page keeps by itself, under an id Rust gives each
+tab, because a place in the strip changes with every drag and every close.
+Where a dragged tab lands is decided in Rust, from the strip as the page
+measured it, which is what lets that rule have tests.
 
 The window starts hidden. Its size is kept in the page's storage beside the
 theme, and only the page can read that back — so the window is built, the page
