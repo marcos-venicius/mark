@@ -25,7 +25,7 @@ Before 1.0.0 there were no numbers: a single release, `latest`, was rebuilt from
 `main` on every push, and the entries from then are headed by the date the work
 landed.
 
-## Unreleased
+## 1.4.0 — 2026-12-19
 
 Tabs, across the top of the window as in a browser. A window now holds more
 than one document: <kbd>Ctrl</kbd> <kbd>T</kbd>, or the <kbd>+</kbd> after the
