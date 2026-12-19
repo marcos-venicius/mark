@@ -38,6 +38,7 @@ mark <file>
   |-- render.rs     Markdown -> HTML   (comrak + syntect)
   |-- protocol.rs   the mark:// scheme (embedded assets + local files)
   |-- watcher.rs    filesystem watch -> live reload
+  |-- tabs.rs       the tabs a window holds: a history each, and which is shown
   |-- clipboard.rs  a copied diagram, held on the clipboard (GTK)
   |-- base64.rs     the pictures that cross into and out of the page as text
   '-- main.rs       window, webview, navigation history
@@ -53,11 +54,12 @@ the terminal back, the window comes up hidden with the webview in it, and `app.j
 `{"type":"ready"}` carrying the window size it kept last time. `App::reveal` sizes the
 window and shows it. Only then does `App::show` read the file, `Renderer::render` turn it
 into HTML, and Rust inject it with `window.__mark.setContent(html, keepScroll, state,
-fragment, source)` -- `fragment` being the heading a link named, or `null`, and
-`source` the file's text for the Ctrl U view, or `null` with nothing readable. The page asks rather
+fragment, source, offset)` -- `fragment` being the heading a link named, or `null`,
+`source` the file's text for the Ctrl U view, or `null` with nothing readable, and
+`offset` where a tab coming back on screen was left, or `null`. The page asks rather
 than Rust pushing on a timer, which removes the race with the webview loading. `state` is
-the top bar's half of that same call -- the file name, its path, and whether the history
-has anywhere to go either way -- carried along with the document so that the two cannot
+the top bar's half of that same call -- the file name, its path, whether the history
+has anywhere to go either way, and the tab strip -- carried along with the document so that the two cannot
 arrive out of order.
 
 There is a second thing the window can be showing: nothing. `App::close` puts the
@@ -66,6 +68,21 @@ so the bar and the body still cannot disagree. The history and the cursor surviv
 close untouched -- that is what the "reopen" button offers back -- and `App::current`
 returns `None` rather than indexing, which is the whole of the difference. `mark` with
 no argument starts there, which is also what `Exec=mark %f` passes from a desktop menu.
+
+A window holds several documents and one webview. `Tabs` (`src/tabs.rs`) is a list of
+`Tab`s, each a history, a cursor and the place to land when it is next shown; switching
+tabs goes through `App::navigated` like any other change of document, so the file is
+read and rendered again. The page reports its scroll offset with the message that
+leaves a tab, since Rust cannot measure it. A tab opened or closed behind the one on
+screen changes only the strip, and `App::restrip` sends that alone through `setTabs`
+-- the one call besides `setContent` that carries bar state, and safe for it because
+the document does not change. When it is Rust that picks the tab -- a file opened
+that a tab already shows -- it asks the page with `showTab` and the page sends the
+ordinary `tab` message back, for the same reason: the offset. The history and the empty state described above are per
+tab. So is the view -- zoom, sidebar, measure, source, find bar -- which the page
+keeps by itself, in `views`, under the id `Tabs` gives each tab and sends with the
+strip; `switchView` in `app.js` swaps it when the id of the tab on screen changes.
+Only the theme is the window's. A second `mark` is still a second process and a second window.
 
 Shared state is one thing: `DocDir = Arc<Mutex<PathBuf>>` (`src/render.rs:15`), the
 directory of the document on screen. The URL rewriter and the protocol handler both read
@@ -125,8 +142,8 @@ guards the second.
 
 ```sh
 cargo build --release
-cargo test          # 72 tests: 36 in render.rs, 11 in protocol.rs, 21 in main.rs,
-                    # 3 in base64.rs, 1 in clipboard.rs
+cargo test          # 93 tests: 36 in render.rs, 11 in protocol.rs, 23 in main.rs,
+                    # 19 in tabs.rs, 3 in base64.rs, 1 in clipboard.rs
 cargo clippy
 cargo run -- examples/README.md
 ./install.sh        # release build, then binary + desktop entry + icon + MIME package
@@ -171,7 +188,8 @@ Things written down nowhere else:
   Restore only with no `mark` and no `WebKitNetworkProcess` running, delete any `-wal`
   and `-shm` next to it, and read it back to check.
 - Tests live inline in `#[cfg(test)] mod tests`. There is no `tests/` directory, and
-  `watcher.rs` has none. The twenty in `main.rs` mostly guard something written down twice
+  `watcher.rs` has none. Those in `tabs.rs` are the only ones that exercise behaviour a
+  reader drives, because `Tabs` needs no window. The ones in `main.rs` mostly guard something written down twice
   or unreachable from Linux: the version against its section in `CHANGELOG.md` and
   against what the window and the landing page say it is, the
   settings `app.js` keeps against the ones it reads back,
@@ -240,6 +258,7 @@ see Ground rules.
 | A new servable file type | `SERVABLE` in `src/protocol.rs` — a security decision |
 | Something remembered between runs | a `*_KEY` beside `THEME_KEY` in `src/assets/app.js`, read with `stored` and written with `store` -- `every_remembered_setting_is_read_back` fails on one that is only written. Nothing goes in a file of mark's own. The window's size is the one Rust takes part in: measured in `App::remember_window`, applied in `App::reveal` |
 | The file chooser | `pick_file` in `src/main.rs`, twice: GTK on Linux and `GetOpenFileNameW` on Windows. Neither pulls in a crate — `gtk` is already compiled by `tao` and `windows-sys` was already there. The Windows half only type-checks with the scratch-crate trick below |
+| Tabs | `Tab` and `Tabs` in `src/tabs.rs`, where the bookkeeping is and is tested -> `new_tab`, `select_tab`, `close_tab`, `strip` and `restrip` on `App` -> the `tab-new`, `tab`, `tab-close` and `tab-move` messages in `decode_message` -> `landing` in `src/tabs.rs` for where a dragged tab ends up, which `app.js` repeats in its `pointermove` handler to draw the drag and must agree with -> `#tab-menu` in `src/assets/shell.html`, whose values are the words `Scope::named` reads -> `#tabs` in `src/assets/shell.html`, above the bar and always shown, with the `+` written there and the tabs themselves built by the tabs section of `src/assets/app.js` (`drawTabs`), its block in `src/assets/style.css` and `#tabs` in the `@media print` list. `the_tab_strip_is_wired_up` holds the files together |
 | The empty state | `#empty` in `src/assets/shell.html` -> `showEmpty` in `src/assets/app.js` -> the block in `src/assets/style.css` and its `@media print` entry -> `App::show`'s `None` arm, which fills the reopen button's label. `the_empty_state_is_wired_up` holds the three files together |
 | The diagram viewer | `#viewer` in `src/assets/shell.html` -> the viewer section of `src/assets/app.js` -> its block in `src/assets/style.css` and `#viewer` in the `@media print` list. `the_diagram_viewer_is_wired_up` holds the three together. Copying as a PNG is the picture section of `app.js`; the font the picture carries comes from `diagram_font` in `src/protocol.rs`. On GTK the picture goes to the clipboard from `src/clipboard.rs`, over the `copy-picture` message, and `App::quit` keeps the process alive while it is still there; `clipboard::COPIED_BY` is what tells the page which way to copy |
 | A new comrak extension | `Renderer::new` in `src/render.rs`, styling in `src/assets/style.css`, plus a test |
@@ -258,11 +277,12 @@ see Ground rules.
 
 ## Out of scope, on purpose
 
-A headless `--pdf`, tabs, presentation mode. None of these were forgotten; each was
+A headless `--pdf`, presentation mode, a single instance that a second `mark` hands
+its file to, a webview per tab. None of these were forgotten; each was
 measured and deferred, and `FUTURE.md` records the reasoning. Proposing one means
 picking that note back up, not starting from scratch.
 
-Three things that were in that file have shipped: opening a document by double-clicking
-it, mermaid diagrams, and LaTeX formulas. `FUTURE.md` carries none of them as work any
+Four things that were in that file have shipped: opening a document by double-clicking
+it, mermaid diagrams, LaTeX formulas, and tabs. `FUTURE.md` carries none of them as work any
 more -- only the paragraph each left behind -- so everything still listed there is
 deferred and nothing in it is queued.

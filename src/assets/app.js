@@ -17,6 +17,10 @@
   var themeMenu = document.getElementById("theme-menu");
   var themeItems = themeMenu.getElementsByTagName("button");
   var barName = document.getElementById("bar-name");
+  var tabs = document.getElementById("tabs");
+  var tabList = document.getElementById("tabs-list");
+  var tabMenu = document.getElementById("tab-menu");
+  var tabMenuItems = tabMenu.getElementsByTagName("button");
   var barBack = document.getElementById("bar-back");
   var barForward = document.getElementById("bar-forward");
   var barToc = document.getElementById("bar-toc");
@@ -41,7 +45,8 @@
 
   var BASE_FONT_SIZE = 16.5;
   var ZOOM_STEPS = [0.75, 0.85, 0.92, 1, 1.1, 1.25, 1.4, 1.6, 1.85];
-  var zoom = 3;
+  var DEFAULT_ZOOM = 3;
+  var zoom = DEFAULT_ZOOM;
 
   // The reader's answer about the sidebar, and null until they give one. With
   // no answer the sidebar follows the document: one or two headings is not
@@ -76,11 +81,28 @@
   // away.
   var generation = 0;
 
+  // What belongs to a tab rather than to the window: the zoom, the sidebar,
+  // the measure, the source view and the find bar. The tab on screen has its
+  // in the variables and attributes they have always lived in; the others'
+  // are put away here, under the id Rust gave the tab, and taken out again
+  // when the tab comes back. See switchView.
+  var views = {};
+  var viewId = null;
+
+  // How many tabs the window holds and which one is on screen, as Rust last
+  // said. Kept only so that Ctrl Tab can name the next one: the list itself is
+  // Rust's, and the strip is redrawn from it rather than edited here.
+  var tabCount = 1;
+  var tabActive = 0;
+  // True while the window holds one tab with no document in it: the one
+  // state in which closing a tab would close nothing at all.
+  var tabsBare = true;
+
   // The file as Rust read it for the page on screen, and null when there is no
   // file or it could not be read: there is no source to show behind an error.
   // sourceShown is the reader's Ctrl U, which outlives the document it was
-  // pressed on, so that walking a set of linked files keeps showing them the
-  // same way. It is not kept between runs, unlike the measure: a document that
+  // pressed on, so that walking a set of linked files in one tab keeps
+  // showing them the same way. It belongs to the tab, like the zoom. It is not kept between runs, unlike the measure: a document that
   // opens on its own source looks like one that failed to render.
   var sourceText = null;
   var sourceLines = [];
@@ -240,13 +262,14 @@
   // file this is and whether the history has anywhere to go. It travels with the
   // document rather than in a message of its own, so there is no order between
   // the two to get right. The fragment is the heading a link named along with
-  // the file -- `section` in other.md#section -- or null.
+  // the file -- `section` in other.md#section -- or null. The offset is where
+  // a tab was left, for the tab coming back on screen, or null.
   window.__mark = {
-    setContent: function (html, keepScroll, state, fragment, text) {
+    setContent: function (html, keepScroll, state, fragment, text, at) {
       // A diagram open in the viewer belongs to the document about to be
       // replaced. It goes back first, while there is still a place for it.
       closeViewer();
-      var offset = keepScroll ? page.scrollTop : 0;
+      var offset = keepScroll ? page.scrollTop : at || 0;
       var mine = (generation += 1);
       setSource(text);
       applyState(state);
@@ -271,6 +294,19 @@
           page.scrollTop = offset;
         });
       });
+    },
+
+    // The strip on its own, for a tab opened or closed behind the document on
+    // screen, which is not sent again for that: nothing in it has changed.
+    setTabs: function (list, active) {
+      drawTabs(list, active);
+    },
+
+    // Rust deciding which tab to show -- a file opened that a tab already
+    // has. It asks rather than switching, so that the switch goes the way a
+    // click on the tab goes and carries the reader's place with it.
+    showTab: function (index) {
+      selectTab(index);
     },
 
     // Called from Rust on every resize, with the window measured the way it
@@ -1447,20 +1483,37 @@
 
   // ------------------------------------------------------------------ links
 
+  // Ctrl with the click asks for the document in a tab of its own, behind this
+  // one, the way a browser reads it.
   document.addEventListener("click", function (event) {
     var link = event.target.closest("a");
     if (!link) return;
     event.preventDefault();
+    follow(link, event.ctrlKey || event.metaKey);
+  });
 
+  // The middle button asks the same thing, and is not a click: it arrives as
+  // an event of its own.
+  document.addEventListener("auxclick", function (event) {
+    if (event.button !== 1) return;
+    var link = event.target.closest("a");
+    if (!link) return;
+    event.preventDefault();
+    follow(link, true);
+  });
+
+  function follow(link, aside) {
     var href = link.getAttribute("href") || "";
     if (href.charAt(0) === "#") {
+      // A heading of this document is not somewhere a second tab could be
+      // said to go, so set aside or not, it is a jump.
       jumpTo(href.slice(1));
       return;
     }
     // link.href is the fully resolved URL; Rust decides whether it opens here
     // or in the desktop's default application.
-    send({ type: "open", href: link.href });
-  });
+    send({ type: "open", href: link.href, tab: aside });
+  }
 
   // True when there was somewhere to go. The id arrives as the link wrote it,
   // and link.href percent-encodes whatever the document left bare, so a heading
@@ -1590,7 +1643,385 @@
     barName.title = state.path;
     barBack.disabled = !state.back;
     barForward.disabled = !state.forward;
+    // Before anything below reads what it sets: showEmpty settles the source
+    // view, and buildToc, a moment later, the sidebar.
+    switchView(state.tabs, state.active);
+    drawTabs(state.tabs, state.active);
     showEmpty(state.empty, state.reopen);
+  }
+
+  // ------------------------------------------------------------------- tabs
+
+  // What a tab has of its own, as it stands on screen now.
+  function currentView() {
+    return {
+      zoom: zoom,
+      toc: tocChoice,
+      wide: document.documentElement.hasAttribute("data-wide"),
+      source: sourceShown,
+      // The words being looked for, or null with the find bar shut.
+      find: find.hidden ? null : findInput.value,
+    };
+  }
+
+  // What a tab starts with: the page as it comes, and the sidebar and the
+  // measure as the reader last set them anywhere, which is what is kept
+  // between runs. Never the source, for the reason sourceShown gives.
+  function freshView() {
+    var answer = stored(TOC_KEY);
+    return {
+      zoom: DEFAULT_ZOOM,
+      toc: answer === "shown" ? true : answer === "hidden" ? false : null,
+      wide: stored(WIDE_KEY) === "1",
+      source: false,
+      find: null,
+    };
+  }
+
+  function applyView(view) {
+    var root = document.documentElement;
+    zoom = view.zoom;
+    root.style.fontSize = BASE_FONT_SIZE * ZOOM_STEPS[zoom] + "px";
+    tocChoice = view.toc;
+    if (view.wide) root.setAttribute("data-wide", "");
+    else root.removeAttribute("data-wide");
+    sourceShown = view.source;
+
+    find.classList.remove("no-match");
+    find.hidden = view.find === null;
+    if (find.hidden) findInput.blur();
+    else findInput.value = view.find;
+  }
+
+  // Called with every document, and does something only when the tab on
+  // screen is not the one that was: puts the old tab's view away and brings
+  // out the new one's. Nothing is redrawn here -- the document that arrives
+  // in the same call is drawn under whatever this leaves set.
+  function switchView(list, active) {
+    if (!list || !list[active]) return;
+    var id = list[active].id;
+    if (id === viewId) return;
+
+    if (viewId !== null) views[viewId] = currentView();
+    viewId = id;
+    applyView(views[id] || freshView());
+
+    // A closed tab's view is of no use to anyone: ids are never given twice.
+    var open = {};
+    list.forEach(function (entry) {
+      open[entry.id] = true;
+    });
+    Object.keys(views).forEach(function (kept) {
+      if (!open[kept]) delete views[kept];
+    });
+  }
+
+  // The strip, built again from the list every time rather than patched: the
+  // list is a handful of names, and a strip that is edited in place is one
+  // more thing that can disagree with Rust about which tab is which. A tab is
+  // known by its place in the list and by nothing else.
+  function drawTabs(list, active) {
+    if (!list) return;
+    // Both are about a strip that is being thrown away: the menu counts from
+    // a place in it, and the tab being dragged is one of its elements.
+    closeTabMenu();
+    tabDrag = null;
+    document.documentElement.removeAttribute("data-tab-dragging");
+    tabCount = list.length;
+    tabActive = active;
+    // An empty tab is the one with no path: Rust sends the path of whatever
+    // a tab shows, and it shows nothing.
+    tabsBare = list.length === 1 && !list[0].path;
+
+    var strip = document.createDocumentFragment();
+    var shown = null;
+    list.forEach(function (entry, index) {
+      var tab = document.createElement("div");
+      tab.className = "tab";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(index === active));
+      tab.setAttribute("data-index", String(index));
+      // The whole path behind the name, as on the name in the bar: two tabs
+      // called README.md are told apart here and nowhere else.
+      tab.title = entry.path;
+
+      var name = document.createElement("span");
+      name.className = "tab-name";
+      // Text, never markup: a file may be called anything.
+      name.textContent = entry.name;
+      tab.appendChild(name);
+
+      // A window always has a tab, so the last one closes its document and
+      // stays. With no document in it either there is nothing left for the
+      // button to do, and a button that does nothing is not drawn.
+      if (!tabsBare) {
+        var close = document.createElement("button");
+        close.className = "tab-close";
+        close.setAttribute("type", "button");
+        close.title = "Close the tab (Ctrl W)";
+        close.setAttribute("aria-label", "Close the tab");
+        close.textContent = "\u00d7";
+        tab.appendChild(close);
+      }
+
+      strip.appendChild(tab);
+      if (index === active) shown = tab;
+    });
+    tabList.textContent = "";
+    tabList.appendChild(strip);
+    // The tabs shrink to fit and the list does not scroll, until there are
+    // more of them than even their floor has room for. Then the row is
+    // clipped, and the tab on screen should not be one of those cut off.
+    if (shown) shown.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function tabAt(event) {
+    var tab = event.target.closest(".tab");
+    return tab ? Number(tab.getAttribute("data-index")) : -1;
+  }
+
+  tabs.addEventListener("click", function (event) {
+    // The click that ends a drag lands on the tab that was dragged, and is
+    // not a request to show it.
+    if (dragged) {
+      dragged = false;
+      return;
+    }
+    var index = tabAt(event);
+    if (index < 0) return;
+    if (event.target.closest(".tab-close")) closeTab(index);
+    else selectTab(index);
+  });
+
+  // The middle button closes a tab without bringing it on screen first.
+  tabs.addEventListener("auxclick", function (event) {
+    var index = tabAt(event);
+    if (event.button !== 1 || index < 0) return;
+    event.preventDefault();
+    closeTab(index);
+  });
+
+  // Leaving a tab says how far down it the reader was, because this is the
+  // last moment anyone can: Rust cannot measure the page, and the page is
+  // about to be replaced. Rust gives it back when the tab is shown again.
+  function selectTab(index) {
+    if (index === tabActive) return;
+    send({ type: "tab", index: index, scroll: page.scrollTop });
+  }
+
+  function newTab() {
+    send({ type: "tab-new", scroll: page.scrollTop });
+  }
+
+  function closeTab(index) {
+    send({ type: "tab-close", index: index });
+  }
+
+  // ---- moving a tab
+
+  // Done with pointer events and not with the browser's own dragging: wry
+  // takes the page's drag events away wherever Rust handles dropped files,
+  // which is everywhere. See build_webview. (`drag` alone is the diagram
+  // viewer's.)
+  //
+  // Nothing in the strip changes place while a tab is dragged. The tab
+  // follows the pointer by a transform, and the tabs it passes are slid over
+  // by its width, with a transition, to open the gap it would fall into --
+  // which is all the animation is. Measured once, as the drag starts: the
+  // slots do not move, only what is drawn in them. Rust is told once, at the
+  // end, and answers with the strip in its new order, which is then drawn
+  // where the transforms had already put everything.
+  var tabDrag = null;
+  var dragged = false;
+  var DRAG_SLACK = 5;
+  // As long as the transition in style.css, and a little over.
+  var DRAG_SETTLE = 170;
+
+  // A press on a tab would otherwise begin a selection, which the drag then
+  // stretches across the document below as the pointer wanders off the
+  // strip. The button that closes a tab still gets its press.
+  tabList.addEventListener("mousedown", function (event) {
+    if (event.button === 0 && !event.target.closest(".tab-close")) event.preventDefault();
+  });
+
+  tabList.addEventListener("pointerdown", function (event) {
+    var tab = event.target.closest(".tab");
+    if (event.button !== 0 || !tab || event.target.closest(".tab-close")) return;
+    dragged = false;
+    tabDrag = { tab: tab, from: tabAt(event), to: tabAt(event), x: event.clientX, pointer: event.pointerId, slots: null };
+  });
+
+  tabList.addEventListener("pointermove", function (event) {
+    if (!tabDrag || event.pointerId !== tabDrag.pointer) return;
+    if (!tabDrag.slots) {
+      // A press that wobbles is still a click.
+      if (Math.abs(event.clientX - tabDrag.x) < DRAG_SLACK) return;
+      dragged = true;
+      tabDrag.slots = Array.prototype.map.call(tabList.children, function (tab) {
+        var box = tab.getBoundingClientRect();
+        return { left: box.left, width: box.width };
+      });
+      tabDrag.tab.classList.add("dragging");
+      document.documentElement.setAttribute("data-tab-dragging", "");
+      window.getSelection().removeAllRanges();
+      // From here on the moves belong to the tab wherever the pointer goes,
+      // off the strip included. Not before: a captured pointer would take
+      // the click away from the button that closes the tab.
+      tabDrag.tab.setPointerCapture(tabDrag.pointer);
+    }
+
+    var slots = tabDrag.slots;
+    var own = slots[tabDrag.from];
+    var last = slots[slots.length - 1];
+    // Held inside the strip: past either end there is no place to land.
+    var by = clamp(event.clientX - tabDrag.x, slots[0].left - own.left, last.left + last.width - own.left - own.width);
+    tabDrag.tab.style.transform = "translateX(" + by + "px)";
+    tabDrag.by = by;
+
+    // The rule below is written twice, here and in `landing` in tabs.rs,
+    // which is the copy that decides where the tab ends up and the one with
+    // tests. This one only draws the gap opening while the drag goes on, and
+    // has to say the same thing or the tab settles into one slot and is
+    // then drawn in another.
+    //
+    // A neighbour is passed once the edge of the dragged tab that leads the
+    // way is over its middle, and a neighbour that has been passed gives up
+    // its slot for the one beside it. The leading edge and not the middle of
+    // the dragged tab: held inside the strip, its middle can reach the middle
+    // of the first and the last tab and never cross it, and those two would
+    // be the places nothing could be dragged to.
+    var leading = own.left + by;
+    var trailing = leading + own.width;
+    var to = tabDrag.from;
+    Array.prototype.forEach.call(tabList.children, function (tab, index) {
+      if (index === tabDrag.from) return;
+      var middle = slots[index].left + slots[index].width / 2;
+      var shift = 0;
+      if (index < tabDrag.from && leading < middle) {
+        shift = own.width;
+        to -= 1;
+      } else if (index > tabDrag.from && trailing > middle) {
+        shift = -own.width;
+        to += 1;
+      }
+      tab.style.transform = shift ? "translateX(" + shift + "px)" : "";
+    });
+    tabDrag.to = to;
+  });
+
+  function endTabDrag(event) {
+    if (!tabDrag || event.pointerId !== tabDrag.pointer) return;
+    var done = tabDrag;
+    tabDrag = null;
+    if (!done.slots) return;
+
+    // Let go between two slots, the tab slides the rest of the way into the
+    // one it was over: as far as the tabs it passed are wide.
+    var rest = 0;
+    var at;
+    for (at = done.from + 1; at <= done.to; at += 1) rest += done.slots[at].width;
+    for (at = done.to; at < done.from; at += 1) rest -= done.slots[at].width;
+    done.tab.classList.add("settling");
+    done.tab.style.transform = "translateX(" + rest + "px)";
+
+    // Sent once it has arrived, and sent even when the tab came back to
+    // where it started: the answer is the strip drawn again from Rust's
+    // list, which clears every transform and makes the two agree, whatever
+    // the drag did. What goes is the drag itself -- the strip as it was
+    // measured and how far the tab was carried -- and Rust says where that
+    // lands.
+    setTimeout(function () {
+      send({
+        type: "tab-move",
+        index: done.from,
+        by: done.by,
+        slots: done.slots.map(function (slot) {
+          return [slot.left, slot.width];
+        }),
+      });
+    }, DRAG_SETTLE);
+  }
+
+  tabList.addEventListener("pointerup", endTabDrag);
+  tabList.addEventListener("pointercancel", endTabDrag);
+
+  // ---- a tab's menu
+
+  // Which tab the menu is about, by its place in the strip, or -1 while the
+  // menu is shut.
+  var menuTab = -1;
+
+  tabs.addEventListener("contextmenu", function (event) {
+    // On the strip the webview's own menu offers Back and Reload, which here
+    // mean something else or nothing; it is kept away from the whole row.
+    event.preventDefault();
+    var index = tabAt(event);
+    if (index < 0) return closeTabMenu();
+    openTabMenu(index, event.clientX, event.clientY);
+  });
+
+  function openTabMenu(index, x, y) {
+    menuTab = index;
+    var item;
+    var at;
+    for (at = 0; at < tabMenuItems.length; at += 1) {
+      item = tabMenuItems[at];
+      // An entry that would close nothing is greyed rather than taken away,
+      // so the menu is the same shape wherever it opens.
+      item.disabled =
+        ((item.value === "this" || item.value === "all") && tabsBare) ||
+        (item.value === "others" && tabCount < 2) ||
+        (item.value === "right" && index >= tabCount - 1) ||
+        (item.value === "left" && index === 0);
+    }
+    tabMenu.hidden = false;
+    // Under the pointer, and pulled back in where that would run off the
+    // window. Measured after it is shown: hidden, it has no size.
+    var box = tabMenu.getBoundingClientRect();
+    tabMenu.style.left = Math.max(4, Math.min(x, window.innerWidth - box.width - 4)) + "px";
+    tabMenu.style.top = Math.max(4, Math.min(y, window.innerHeight - box.height - 4)) + "px";
+    // The first entry that would do something, which is not always the first.
+    for (at = 0; at < tabMenuItems.length; at += 1) {
+      if (!tabMenuItems[at].disabled) return tabMenuItems[at].focus();
+    }
+  }
+
+  function closeTabMenu() {
+    if (tabMenu.hidden) return;
+    tabMenu.hidden = true;
+    menuTab = -1;
+  }
+
+  tabMenu.addEventListener("click", function (event) {
+    if (event.target.tagName !== "BUTTON" || menuTab < 0) return;
+    send({ type: "tab-close", index: menuTab, scope: event.target.value });
+    closeTabMenu();
+  });
+
+  // The arrows, as in the theme menu, stepping over what is greyed out.
+  tabMenu.addEventListener("keydown", function (event) {
+    var step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    var at = Array.prototype.indexOf.call(tabMenuItems, document.activeElement);
+    var tries;
+    for (tries = 0; tries < tabMenuItems.length; tries += 1) {
+      at = (at + step + tabMenuItems.length) % tabMenuItems.length;
+      if (!tabMenuItems[at].disabled) return tabMenuItems[at].focus();
+    }
+  });
+
+  // A press anywhere else shuts it, the right button included -- which on a
+  // tab opens it again at the new place, from the handler above.
+  document.addEventListener("pointerdown", function (event) {
+    if (!tabMenu.hidden && !tabMenu.contains(event.target)) closeTabMenu();
+  });
+  window.addEventListener("blur", closeTabMenu);
+
+  // Round and round, so that neither end of the strip is a wall.
+  function stepTab(delta) {
+    if (tabCount < 2) return;
+    selectTab((tabActive + delta + tabCount) % tabCount);
   }
 
   // The window with no document in it. Everything left in the bar acts on a
@@ -1660,6 +2091,7 @@
   press("bar-open", function () {
     send({ type: "pick" });
   });
+  press("tabs-new", newTab);
   press("empty-open", function () {
     send({ type: "pick" });
   });
@@ -1733,6 +2165,7 @@
       event.preventDefault();
       if (!help.hidden) closeHelp();
       else if (!themeMenu.hidden) closeThemeMenu();
+      else if (!tabMenu.hidden) closeTabMenu();
       else if (viewing) closeViewer();
       else if (!find.hidden) closeFind();
       // The source is a way of looking at the document, and leaving it is the
@@ -1767,6 +2200,9 @@
     // palettes while the menu went on ticking the entry it opened with. Its own
     // handler has already had the arrows by the time this runs.
     if (!themeMenu.hidden) return;
+    // The same for a tab's menu: a key under it would act on a tab the menu
+    // is not about, or move the strip out from under the place it counts from.
+    if (!tabMenu.hidden) return;
 
     // Everything but Ctrl Q, which goes on quitting from the one place it is
     // written below.
@@ -1783,10 +2219,21 @@
           return setZoom(zoom - 1);
         case "0":
           event.preventDefault();
-          return setZoom(3);
+          return setZoom(DEFAULT_ZOOM);
         case "f":
           event.preventDefault();
           return openFind();
+        case "t":
+          event.preventDefault();
+          return newTab();
+        // The last tab does not take the window with it: Rust closes the
+        // document instead, as Esc would, and Ctrl Q stays the one way out.
+        case "w":
+          event.preventDefault();
+          return closeTab(tabActive);
+        case "Tab":
+          event.preventDefault();
+          return stepTab(event.shiftKey ? -1 : 1);
         case "o":
           event.preventDefault();
           return send({ type: "pick" });
@@ -1893,11 +2340,7 @@
   // storage but the values toggleToc and toggleWide write is left alone rather
   // than guessed at.
   function applyStoredLayout() {
-    var answer = stored(TOC_KEY);
-    if (answer === "shown") tocChoice = true;
-    else if (answer === "hidden") tocChoice = false;
-
-    if (stored(WIDE_KEY) === "1") document.documentElement.setAttribute("data-wide", "");
+    applyView(freshView());
     syncBar();
   }
 

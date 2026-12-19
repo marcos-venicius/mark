@@ -21,7 +21,8 @@ Notes for whoever changes it next:
 - The window on the page is a mock, not a screenshot -- a `<div>` reconstruction
   using the bar out of `src/assets/shell.html`, so it follows the reader's theme
   and stays sharp. It is also the thing most likely to drift: a button added to
-  the real bar should appear in it.
+  the real bar should appear in it. The tab strip above the bar is the window's
+  too, and its three tabs are a second set of buttons for the three panes.
 - `.nojekyll` stops Pages running the files through Jekyll, which would
   otherwise be free to decide what an underscore means.
 - Nothing is fetched from anywhere else. No CDN, no analytics, no web font

@@ -22,6 +22,19 @@
 <style>/*{{SYNTAX_CSS}}*/</style>
 </head>
 <body>
+  <!-- One tab per document the window holds, across the top of the window and
+       above the bar, the way a browser lays it out: the bar belongs to the
+       document, and the tabs are what choose the document. Always there, with
+       one tab as with ten, so that the button that opens a second is on
+       screen before anyone needs it. app.js draws the tabs from the list that
+       arrives with every document; only the button is written here. -->
+  <nav id="tabs" aria-label="Open documents">
+    <div id="tabs-list" role="tablist"></div>
+    <button id="tabs-new" type="button" title="New tab (Ctrl T)" aria-label="New tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+    </button>
+  </nav>
+
   <!-- Everything here has a key as well, and the key is in the tooltip: the bar
        is how a reader who never opens a terminal finds out that the keys exist
        at all. Nothing in it reaches Rust by a route of its own -- each button
@@ -148,6 +161,17 @@
     <button type="button" role="menuitemradio" value="blacksite" aria-checked="false">Blacksite</button>
     <button type="button" role="menuitemradio" value="sereno-light" aria-checked="false">Sereno Light</button>
     <button type="button" role="menuitemradio" value="sereno-dark" aria-checked="false">Sereno Dark</button>
+  </div>
+
+  <!-- What a right click on a tab offers. Each value is a scope tabs.rs knows
+       by the same word, counted from the tab that was clicked;
+       the_tab_strip_is_wired_up holds the two lists together. -->
+  <div id="tab-menu" role="menu" aria-label="Tab" hidden>
+    <button type="button" role="menuitem" value="this">Close</button>
+    <button type="button" role="menuitem" value="others">Close other tabs</button>
+    <button type="button" role="menuitem" value="right">Close tabs to the right</button>
+    <button type="button" role="menuitem" value="left">Close tabs to the left</button>
+    <button type="button" role="menuitem" value="all">Close all tabs</button>
   </div>
 
   <div id="find" hidden>

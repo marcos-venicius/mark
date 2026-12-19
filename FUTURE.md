@@ -51,6 +51,18 @@ page's `ready` brings the size back, with a timer underneath in case it never
 does. It is written on every resize rather than on the way out, since a script
 sent to a page while the process exits may never run. Zoom is not kept.
 
+Tabs were one of the smaller ideas, and have shipped too, in the smaller of the
+two shapes they could take: one page behind all of them, with a tab being a
+history and a place to come back to. What that leaves undone is written here so
+that it is picked up rather than rediscovered. A tab coming on screen is drawn
+again, diagrams included, because nothing of it was kept; a webview per tab
+would keep it, at a WebKit process each and with the theme, the zoom and the
+remembered window to hold in step between them. And a second `mark` is still a
+second window. Handing its file to the window already open needs one instance
+that listens -- a socket under `$XDG_RUNTIME_DIR` on Linux, a named pipe on
+Windows -- and the Windows half of that cannot be built or tried here. The tabs
+a window had open are not remembered between runs either.
+
 ## Smaller ideas
 
 - Export the rendered document to HTML. PDF is covered by Ctrl P, which
@@ -58,4 +70,3 @@ sent to a page while the process exits may never run. Zoom is not kept.
   `mark --pdf out.pdf` for scripts, which needs the platform print APIs
   directly rather than a dialog.
 - A presentation mode that splits the document on `---`.
-- Multiple documents in tabs.

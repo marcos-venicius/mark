@@ -750,6 +750,85 @@ section { padding: 5.5rem 0; }
   box-shadow: var(--site-frame);
 }
 
+/* The window's tab strip, out of src/assets/style.css: a shade darker than
+   the bar under it, with the tab on screen in the bar's own colour so that
+   the two read as one sheet. These three are buttons and do something, which
+   the icons in the bar below do not. */
+.window-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.2rem;
+  height: 2.3rem;
+  padding: 0 0.55rem;
+  background: var(--surface-strong);
+  user-select: none;
+}
+
+.mock-tab {
+  flex: 0 1 12rem;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+  height: calc(100% - 0.35rem);
+  padding: 0 0.5rem 0 0.8rem;
+  border: 0;
+  border-radius: 8px 8px 0 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mock-tab span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  line-height: 1.5;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mock-tab i {
+  flex: none;
+  font-size: 1rem;
+  font-style: normal;
+  opacity: 0.7;
+}
+
+.mock-tab:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.mock-tab[aria-selected="true"] {
+  background: var(--sidebar-bg);
+  color: var(--text);
+  cursor: default;
+}
+
+.mock-tab-new {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  color: var(--muted);
+}
+
+.mock-tab-new svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
 .window-bar {
   display: grid;
   grid-template-columns: 1fr auto 1fr;

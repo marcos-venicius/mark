@@ -115,13 +115,16 @@
      the reader following a link, so the bar has to say where they landed. */
   var FILES = { doc: "README.md", diagram: "ARCHITECTURE.md", maths: "MATHS.md" };
 
-  var paneButtons = document.querySelectorAll(".panes [data-pane]");
+  /* Two rows of buttons choose the pane: the ones above the window and the
+     tabs of the window itself. Both are marked, whichever was pressed, by
+     the pane they name rather than by which button it was. */
+  var paneButtons = document.querySelectorAll(".panes [data-pane], .window-tabs [data-pane]");
   var barName = document.getElementById("mock-name");
 
   Array.prototype.forEach.call(paneButtons, function (tab) {
     tab.addEventListener("click", function () {
       Array.prototype.forEach.call(paneButtons, function (other) {
-        other.setAttribute("aria-selected", String(other === tab));
+        other.setAttribute("aria-selected", String(other.dataset.pane === tab.dataset.pane));
       });
 
       var wanted = tab.getAttribute("aria-controls");

@@ -99,6 +99,24 @@ document in it already or not. <kbd>Esc</kbd> closes the document and comes back
 here rather than quitting, so a stray press costs one click; <kbd>Ctrl</kbd>
 <kbd>Q</kbd> is what closes the window.
 
+A window holds as many documents as you like, a tab each. <kbd>Ctrl</kbd>
+<kbd>T</kbd>, or the <kbd>+</kbd> after the last tab, opens an empty one; a link
+followed with <kbd>Ctrl</kbd> held, or with the middle button, opens in a tab of
+its own behind the one you are reading. Each tab keeps its own history, the
+place you left it at, and the way you were looking at it: the zoom, the sidebar,
+the wide measure, the source view and the find bar. Only the theme is the
+window's. The tabs run across the top of the window, above the bar,
+as in a browser: click one to show it, and the × on it closes it. <kbd>Ctrl</kbd>
+<kbd>W</kbd> closes a tab too, as the middle button on it does; on the last one it
+closes the document and leaves the window open. Drag a tab along the strip to
+change the order. A right click on one offers the rest: close it, close the
+others, close those to its right or to its left, or close them all.
+
+A file opened from the chooser or dropped on the window that a tab is already
+showing brings that tab forward rather than opening a second one, and so does a
+link followed into a tab of its own. Running `mark` again still opens a window
+of its own.
+
 On Unix `mark` hands the terminal straight back — the prompt returns in about
 30 ms and the window keeps running on its own, so closing the terminal does not
 take it with it. Bad arguments are still reported before that happens, with a
@@ -195,6 +213,10 @@ practical way to see it — a document opened from Explorer never passes a promp
 | <kbd>Shift</kbd> <kbd>D</kbd> | Go back to following the system |
 | <kbd>Alt</kbd> <kbd>←</kbd> / <kbd>→</kbd> | Back, forward |
 | <kbd>Home</kbd> / <kbd>End</kbd> | Top, bottom |
+| <kbd>Ctrl</kbd> <kbd>T</kbd> | Open a new tab |
+| <kbd>Ctrl</kbd> <kbd>W</kbd> | Close the tab |
+| <kbd>Ctrl</kbd> <kbd>Tab</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Tab</kbd> | Next, previous tab |
+| <kbd>Ctrl</kbd> click | Open a link in a tab of its own |
 | <kbd>Ctrl</kbd> <kbd>O</kbd> | Open a file |
 | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd> | Show the file in its folder |
 | <kbd>Ctrl</kbd> <kbd>P</kbd> | Print, or save as PDF |

@@ -25,6 +25,32 @@ Before 1.0.0 there were no numbers: a single release, `latest`, was rebuilt from
 `main` on every push, and the entries from then are headed by the date the work
 landed.
 
+## Unreleased
+
+Tabs, across the top of the window as in a browser. A window now holds more
+than one document: <kbd>Ctrl</kbd> <kbd>T</kbd>, or the <kbd>+</kbd> after the
+last tab, opens an empty tab, and a link followed with
+<kbd>Ctrl</kbd> held or with the middle button opens in a tab of its own behind
+the one being read. <kbd>Ctrl</kbd> <kbd>Tab</kbd> and <kbd>Ctrl</kbd>
+<kbd>Shift</kbd> <kbd>Tab</kbd> walk them, a click picks one, and the × on a
+tab, <kbd>Ctrl</kbd> <kbd>W</kbd> or the middle button closes one. Every tab has
+a history of its own and comes back at the place it was left. A tab can be
+dragged along the strip to another place, and a right click on one offers to
+close it, the others, the ones to its right or its left, or all of them. A
+file that is already open in a tab -- chosen, dropped, or reached by a link
+sent to a tab of its own -- brings that tab forward instead of opening twice.
+Closing the last tab closes
+its document and keeps the window; <kbd>Ctrl</kbd> <kbd>Q</kbd> is still the
+only key that quits. A second `mark` still opens a second window.
+
+There is one page behind all the tabs, so the one that comes on screen is read
+from disk and drawn again -- diagrams and formulas included -- and only the tab
+on screen is watched for changes. What a tab is set to is its own -- the zoom,
+the sidebar, the wide measure, the source view and the find bar -- and another
+tab neither shows it nor changes it; a new tab starts from the page as it
+comes, with the sidebar and the measure as they were last set. Only the theme
+belongs to the whole window.
+
 ## 1.3.0 — 2026-11-25
 
 The Markdown behind the page, for when it is the Markdown you want to copy.

@@ -78,9 +78,10 @@
   --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", "Cascadia Mono",
     "Liberation Mono", Menlo, Consolas, monospace;
 
-  /* Read twice: by the bar itself, and by the find bar, which floats and would
-     otherwise open underneath it. */
+  /* Each read twice: by the row itself, and by the find bar and the theme
+     menu, which float and would otherwise open across the two rows. */
   --bar-height: 2.4rem;
+  --tabs-height: 2.3rem;
 
   font-size: 16.5px;
 }
@@ -445,12 +446,12 @@ body {
 #bar-theme[aria-expanded="true"] { color: var(--accent); }
 
 /* Anchored under the button rather than in the flow, so opening it does not move
-   the document. Same trick as #find, and the same reason it reads --bar-height:
-   the bar is the only thing above it. */
+   the document. Same trick as #find, and the same reason it reads the two
+   heights: the tabs and the bar are what is above it. */
 #theme-menu {
   position: fixed;
   z-index: 10;
-  top: calc(var(--bar-height) + 0.4rem);
+  top: calc(var(--tabs-height) + var(--bar-height) + 0.4rem);
   right: 0.75rem;
   min-width: 11rem;
   padding: 0.25rem;
@@ -460,7 +461,8 @@ body {
   box-shadow: var(--shadow);
 }
 
-#theme-menu button {
+#theme-menu button,
+#tab-menu button {
   display: flex;
   gap: 0.5rem;
   width: 100%;
@@ -476,7 +478,9 @@ body {
 }
 
 #theme-menu button:hover,
-#theme-menu button:focus-visible { background: var(--surface-strong); }
+#theme-menu button:focus-visible,
+#tab-menu button:hover:not(:disabled),
+#tab-menu button:focus-visible { background: var(--surface-strong); }
 
 #theme-menu button[aria-checked="true"] { color: var(--accent); }
 
@@ -489,6 +493,200 @@ body {
 }
 
 #theme-menu button[aria-checked="true"]::before { content: "\2713"; }
+
+/* ------------------------------------------------------------------- tabs */
+
+/* The first row of the window, above the bar, as in a browser. It is a shade
+   darker than the bar under it, and the tab on screen is the bar's own colour
+   with nothing drawn between the two: that is what says which document the
+   bar's buttons are about. */
+#tabs {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.2rem;
+  height: var(--tabs-height);
+  padding: 0 0.55rem;
+  background: var(--surface-strong);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The tabs never wrap: a strip that grew a line would push the document down
+   every time a tab was opened. And they do not scroll, which was tried: the
+   tabs past the edge were cut off part-way, the last one down to a sliver
+   with its close button under the edge. They shrink instead, all together
+   and as far as it takes, the way a browser's do. The button that opens a
+   tab sits outside the list, so it follows the last tab along and is always
+   in reach. */
+#tabs-list {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: flex-end;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.tab {
+  position: relative;
+  /* A width, and not a flex-basis: the list is as wide as its tabs, and a
+     flex container measuring itself reads an item's width but not its basis
+     -- it would take each tab to be as wide as its name, and every tab would
+     change size whenever one of them changed document. */
+  flex: 0 1 auto;
+  width: 15rem;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  /* The floor is the button that closes the tab and the padding round it:
+     a tab too narrow to read can still be closed, and its name is in the
+     tooltip. Past forty-odd tabs in an ordinary window the row is clipped. */
+  min-width: 2.4rem;
+  height: calc(100% - 0.35rem);
+  padding: 0 0.35rem 0 0.8rem;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* A hair between two tabs that are both behind, so their names do not run
+   together. The tab on screen and the one being pointed at have an edge of
+   their own, and neither they nor the tab after them draw one. */
+.tab + .tab::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 25%;
+  height: 50%;
+  width: 1px;
+  background: var(--border-strong);
+}
+
+.tab:hover::before,
+.tab:hover + .tab::before,
+.tab[aria-selected="true"]::before,
+.tab[aria-selected="true"] + .tab::before { display: none; }
+
+.tab:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.tab[aria-selected="true"] {
+  background: var(--sidebar-bg);
+  color: var(--text);
+  cursor: default;
+}
+
+.tab-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  /* The descenders of a name would otherwise be cut by the overflow. */
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* While it is being dragged the tab is lifted a little off the strip and
+   follows the pointer, by a transform app.js sets, over the others. The
+   hairlines go: they are drawn between neighbours, and it has none for the
+   moment. */
+.tab.dragging {
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  cursor: grabbing;
+  opacity: 0.9;
+}
+
+.tab.dragging::before,
+.tab.dragging + .tab::before { display: none; }
+
+/* The tabs it passes slide out of its way rather than jumping, and it slides
+   into its slot when it is let go. Not while it is held: a tab that eased
+   towards the pointer would always be a little behind it. DRAG_SETTLE in
+   app.js waits this long. */
+:root[data-tab-dragging] .tab:not(.dragging),
+.tab.settling { transition: transform 0.15s ease; }
+
+/* A drag that leaves the strip is still a drag, and must not select the
+   document it passes over on the way. */
+:root[data-tab-dragging],
+:root[data-tab-dragging] * {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: grabbing;
+}
+
+/* What a right click on a tab opens. The same box as the theme menu, and the
+   same entries -- those rules name both -- but placed by app.js, under the
+   pointer, rather than hung from a button. */
+#tab-menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 12rem;
+  padding: 0.25rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--sidebar-bg);
+  box-shadow: var(--shadow);
+}
+
+#tab-menu button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tab-close,
+#tabs-new {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-family: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tab-close {
+  width: 1.2rem;
+  height: 1.2rem;
+  border-radius: 50%;
+  font-size: 1rem;
+}
+
+#tabs-new {
+  align-self: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 50%;
+}
+
+#tabs-new svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+.tab-close:hover,
+.tab-close:focus-visible,
+#tabs-new:hover,
+#tabs-new:focus-visible {
+  background: var(--border-strong);
+  color: var(--text);
+}
 
 /* The bar is one row of the window and this is the rest of it. The min-height is
    load-bearing: a flex item will not shrink below its content without it, so
@@ -1179,7 +1377,7 @@ tbody tr:nth-child(even) { background: var(--surface); }
 
 #find {
   position: fixed;
-  top: calc(var(--bar-height) + 0.6rem);
+  top: calc(var(--tabs-height) + var(--bar-height) + 0.6rem);
   right: 1.5rem;
   z-index: 10;
   display: flex;
@@ -1392,6 +1590,8 @@ tbody tr:nth-child(even) { background: var(--surface); }
   }
 
   #bar,
+  #tabs,
+  #tab-menu,
   #theme-menu,
   #toc,
   #find,

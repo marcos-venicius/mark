@@ -11,6 +11,7 @@ mod base64;
 mod clipboard;
 mod protocol;
 mod render;
+mod tabs;
 mod watcher;
 
 use std::ffi::OsString;
@@ -27,6 +28,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::{DragDropEvent, WebView, WebViewBuilder};
 
 use render::Renderer;
+use tabs::{Closed, Opening, Placement, Scope, Tab, Tabs};
 use watcher::FileWatcher;
 
 const BANNER: &str = "mark -- a Markdown viewer";
@@ -63,6 +65,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Shift D", "Go back to following the system"),
     ("Alt Left/Right", "Go back and forward between documents"),
     ("Home or End", "Top, bottom"),
+    ("Ctrl T", "Open a new tab"),
+    ("Ctrl W", "Close the tab"),
+    ("Ctrl Tab or Ctrl Shift Tab", "Next, previous tab"),
+    ("Ctrl click", "Open a link in a tab of its own"),
     ("Ctrl O", "Open a file"),
     ("Ctrl Shift O", "Show the file in its folder"),
     ("Ctrl P", "Print, or save as PDF"),
@@ -78,6 +84,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
 /// What the window is called with nothing in it. `title_for` is "name -- mark",
 /// and with no name there is nothing for the dash to join.
 const NO_DOCUMENT_TITLE: &str = "mark";
+
+/// What a tab with no document in it is called in the strip, where a tab with
+/// nothing written on it would be a gap between two others.
+const NO_DOCUMENT_TAB: &str = "New tab";
 
 /// What a window opens at when nothing is remembered, in logical pixels.
 const DEFAULT_SIZE: (f64, f64) = (1100.0, 820.0);
@@ -108,8 +118,20 @@ enum UserEvent {
     Reveal,
     /// The open file changed on disk.
     Changed,
-    /// A link was activated.
-    Open(String),
+    /// A link was activated. True when the reader asked for it in a tab of
+    /// its own, behind the one on screen.
+    Open(String, bool),
+    /// A new, empty tab, shown. It carries how far down the reader was in the
+    /// tab it covers, as the two below do: only the page can measure that, and
+    /// it is gone once the page has been replaced.
+    NewTab(f64),
+    /// Bring the tab at this place in the strip on screen.
+    SelectTab(usize, f64),
+    /// Close tabs, counted from the one at this place in the strip: itself,
+    /// or the ones the tab's menu named.
+    CloseTabs(usize, Scope),
+    /// A tab dragged from one place in the strip to another.
+    MoveTab(usize, usize),
     Back,
     Forward,
     Reload,
@@ -179,9 +201,7 @@ fn run() -> Result<()> {
     let webview = build_webview(&window, doc_dir.clone(), shell, proxy.clone())?;
 
     let mut app = App {
-        closed: path.is_none(),
-        history: path.into_iter().collect(),
-        cursor: 0,
+        tabs: Tabs::new(path),
         doc_dir,
         renderer,
         webview: Some(webview),
@@ -238,7 +258,15 @@ fn run() -> Result<()> {
             Event::UserEvent(UserEvent::Reload) => app.show(Placement::Keep),
             Event::UserEvent(UserEvent::Print) => app.print(),
 
-            Event::UserEvent(UserEvent::Open(href)) => app.open(&href, &proxy),
+            Event::UserEvent(UserEvent::Open(href, aside)) => app.open(&href, aside, &proxy),
+            Event::UserEvent(UserEvent::NewTab(left_at)) => app.new_tab(left_at, &proxy),
+            Event::UserEvent(UserEvent::SelectTab(index, left_at)) => {
+                app.select_tab(index, left_at, &proxy)
+            }
+            Event::UserEvent(UserEvent::CloseTabs(index, scope)) => {
+                app.close_tabs(index, scope, &proxy)
+            }
+            Event::UserEvent(UserEvent::MoveTab(from, to)) => app.move_tab(from, to),
             Event::UserEvent(UserEvent::Back) => app.step(-1, &proxy),
             Event::UserEvent(UserEvent::Forward) => app.step(1, &proxy),
 
@@ -248,7 +276,7 @@ fn run() -> Result<()> {
             Event::UserEvent(UserEvent::ShowFolder) => app.show_folder(),
             Event::UserEvent(UserEvent::Dragging(over)) => app.dragging(over),
             Event::UserEvent(UserEvent::Dropped(path)) => {
-                app.open_path(path, Placement::Top, &proxy)
+                app.open_file(path, &proxy)
             }
 
             _ => {}
@@ -448,17 +476,6 @@ fn attach_console() {
 #[cfg(not(windows))]
 fn attach_console() {}
 
-/// Where the reader should end up after the page is replaced.
-enum Placement {
-    /// Stay put -- used for reloads, so saving does not lose your place.
-    Keep,
-    Top,
-    /// At the heading a link named along with the file: `section` in
-    /// `other.md#section`. Still percent-encoded, as the link had it; the page
-    /// decodes it. One that names no heading lands at the top.
-    Fragment(String),
-}
-
 /// The window's size as the page keeps it between runs, in logical pixels, so
 /// that a window last used on a screen with another scale comes back the same
 /// size to the eye.
@@ -505,16 +522,9 @@ impl Geometry {
 }
 
 struct App {
-    history: Vec<PathBuf>,
-    cursor: usize,
-    /// True while the window shows the empty state rather than a document.
-    ///
-    /// Closing leaves `history` and `cursor` exactly as they were, so reopening
-    /// what Esc just put away is this field going back to false -- and closing
-    /// from the middle of a history comes back to the middle of it. It is true
-    /// whenever `history` is empty, which is where `mark` starts when it was
-    /// given no file at all.
-    closed: bool,
+    /// Every document the window holds, and which one is on screen. Each tab
+    /// keeps a history of its own; see tabs.rs.
+    tabs: Tabs,
     doc_dir: render::DocDir,
     renderer: Renderer,
     /// `None` once the window has closed with a picture still on the
@@ -538,11 +548,40 @@ struct App {
 impl App {
     /// The document on screen, or `None` in the empty state.
     fn current(&self) -> Option<&Path> {
-        if self.closed {
-            None
-        } else {
-            self.history.get(self.cursor).map(PathBuf::as_path)
-        }
+        self.tabs.active().current()
+    }
+
+    /// The tab strip: a name and a path for every tab, in order. The page
+    /// draws it and never works any of it out, the same as the rest of the bar.
+    /// The id is what the page files a tab's own view under -- see `Tab::id`.
+    fn strip(&self) -> serde_json::Value {
+        self.tabs
+            .iter()
+            .map(|tab| match tab.current() {
+                Some(path) => serde_json::json!({
+                    "id": tab.id(),
+                    "name": file_name(path),
+                    "path": path.display().to_string(),
+                }),
+                None => serde_json::json!({
+                    "id": tab.id(),
+                    "name": NO_DOCUMENT_TAB,
+                    "path": "",
+                }),
+            })
+            .collect()
+    }
+
+    /// Draw the strip again and nothing else, for the changes that leave the
+    /// document on screen exactly as it is: a tab opened or closed behind it.
+    /// Sending the document again would be right as well, and would redraw
+    /// every diagram in it for a change the reader cannot see there.
+    fn restrip(&self) {
+        self.script(&format!(
+            "window.__mark.setTabs({}, {})",
+            self.strip(),
+            self.tabs.active_index(),
+        ));
     }
 
     /// Read the current file, render it, and hand the result to the page.
@@ -555,7 +594,8 @@ impl App {
         // copies it. It rides in the same call as the page it was rendered into,
         // so a save can never leave the two showing different versions. None
         // where there is no file to show, or the file could not be read.
-        let (body, state, source) = match self.current() {
+        let tab = self.tabs.active();
+        let (body, mut state, source) = match self.current() {
             // The bar's half of the same call. It rides along with the document
             // rather than going down a channel of its own: both change together
             // every time, and one message cannot arrive before the other.
@@ -567,8 +607,8 @@ impl App {
                 let state = serde_json::json!({
                     "name": file_name(path),
                     "path": path.display().to_string(),
-                    "back": self.cursor > 0,
-                    "forward": self.cursor + 1 < self.history.len(),
+                    "back": tab.can_go_back(),
+                    "forward": tab.can_go_forward(),
                     "empty": false,
                     "reopen": serde_json::Value::Null,
                 });
@@ -584,7 +624,7 @@ impl App {
                     "back": false,
                     "forward": false,
                     "empty": true,
-                    "reopen": self.history.get(self.cursor).map(|path| {
+                    "reopen": tab.last().map(|path| {
                         serde_json::json!({
                             "name": file_name(path),
                             "path": path.display().to_string(),
@@ -595,18 +635,28 @@ impl App {
             }
         };
 
+        // The strip is part of the bar, and goes down with it for the same
+        // reason: which tab is marked and which document is drawn change
+        // together.
+        state["tabs"] = self.strip();
+        state["active"] = self.tabs.active_index().into();
+
         let keep_scroll = matches!(placement, Placement::Keep);
-        let fragment = match placement {
-            Placement::Fragment(fragment) => serde_json::Value::from(fragment),
-            Placement::Keep | Placement::Top => serde_json::Value::Null,
+        let (fragment, offset) = match placement {
+            Placement::Fragment(fragment) => (fragment.into(), serde_json::Value::Null),
+            Placement::Offset(offset) => (serde_json::Value::Null, offset.into()),
+            Placement::Keep | Placement::Top => {
+                (serde_json::Value::Null, serde_json::Value::Null)
+            }
         };
         let script = format!(
-            "window.__mark.setContent({}, {}, {}, {}, {})",
+            "window.__mark.setContent({}, {}, {}, {}, {}, {})",
             serde_json::Value::from(body),
             serde_json::Value::from(keep_scroll),
             state,
             fragment,
             serde_json::Value::from(source),
+            offset,
         );
         self.script(&script);
     }
@@ -679,7 +729,11 @@ impl App {
     }
 
     /// Follow a link. Markdown opens here; everything else goes to the desktop.
-    fn open(&mut self, href: &str, proxy: &EventLoopProxy<UserEvent>) {
+    ///
+    /// `aside` is the reader holding Ctrl, or using the middle button: the
+    /// document goes into a tab of its own behind this one, as a browser does
+    /// it, and what is on screen stays. Only the strip says it happened.
+    fn open(&mut self, href: &str, aside: bool, proxy: &EventLoopProxy<UserEvent>) {
         let Some(path) = protocol::path_from_url(href) else {
             let _ = open::that_detached(href);
             return;
@@ -696,7 +750,42 @@ impl App {
             Some(fragment) => Placement::Fragment(fragment.to_owned()),
             None => Placement::Top,
         };
+        if aside {
+            // Already in a tab: that tab is the answer, and a second one on
+            // the same document would be two things to keep track of.
+            if let Opening::Forward(index) = self.tabs.opening_aside(&path) {
+                self.bring_forward(index);
+            // The same refusal `open_path` makes, for the same reason. A tab
+            // on a file that is not there would be a tab of error page.
+            } else if path.is_file() {
+                self.tabs.add_behind(Tab::holding(path, placement));
+                self.restrip();
+            }
+            return;
+        }
         self.open_path(path, placement, proxy);
+    }
+
+    /// Open a file the reader named outright -- in the chooser, or by dropping
+    /// it on the window. One that a tab is already showing is that tab brought
+    /// forward, not a second copy of it somewhere else.
+    ///
+    /// A link followed in place does not come through here: it is a step in
+    /// this tab's history, the way a browser walks, wherever else the document
+    /// may be open.
+    fn open_file(&mut self, path: PathBuf, proxy: &EventLoopProxy<UserEvent>) {
+        match self.tabs.opening(&path) {
+            Opening::Forward(index) => self.bring_forward(index),
+            Opening::Fresh => self.open_path(path, Placement::Top, proxy),
+        }
+    }
+
+    /// Bring a tab on screen when it is Rust that decided to. The page is
+    /// asked to do it, as if the tab had been clicked, rather than Rust
+    /// switching by itself: leaving a tab records how far down it the reader
+    /// was, and only the page can say.
+    fn bring_forward(&self, index: usize) {
+        self.script(&format!("window.__mark.showTab({index})"));
     }
 
     /// Put a document on screen, wherever it came from: a link, the file dialog,
@@ -717,23 +806,7 @@ impl App {
             return;
         }
 
-        let same = self.history.get(self.cursor).map(PathBuf::as_path) == Some(path.as_path());
-
-        // Coming back to the document that was closed is not a new destination:
-        // the cursor does not move and nothing ahead of it is thrown away, which
-        // is what makes reopening an undo. Truncating first would quietly lose
-        // the forward history of a reader who closed from the middle of one.
-        if !(self.closed && same) {
-            // Anywhere else, a new destination truncates whatever was ahead, the
-            // way a browser does. On an empty history the truncate does nothing
-            // and the push is the first entry, so the two need no telling apart.
-            self.history.truncate(self.cursor + 1);
-            if !same {
-                self.history.push(path);
-                self.cursor = self.history.len() - 1;
-            }
-        }
-        self.closed = false;
+        self.tabs.active_mut().visit(path);
         self.navigated(placement, proxy);
     }
 
@@ -744,23 +817,22 @@ impl App {
     fn close(&mut self, proxy: &EventLoopProxy<UserEvent>) {
         // Esc lands here with nothing left to dismiss, and pressing it again
         // should not be a second event with something to do.
-        if self.closed {
-            return;
+        if self.tabs.active_mut().close() {
+            self.navigated(Placement::Top, proxy);
         }
-        self.closed = true;
-        self.navigated(Placement::Top, proxy);
     }
 
     /// The way back from an Esc nobody meant to press.
     ///
     /// Down the same path as any other open, which is what makes it exact: the
-    /// entry at the cursor is the one that was closed, and `open_path` knows not
-    /// to treat coming back to it as a new destination.
+    /// entry at the cursor is the one that was closed, and `Tab::visit` knows
+    /// not to treat coming back to it as a new destination.
     fn reopen(&mut self, proxy: &EventLoopProxy<UserEvent>) {
-        if !self.closed {
+        let tab = self.tabs.active();
+        if !tab.is_closed() {
             return;
         }
-        let Some(path) = self.history.get(self.cursor).cloned() else {
+        let Some(path) = tab.last().map(Path::to_path_buf) else {
             return;
         };
         self.open_path(path, Placement::Top, proxy);
@@ -769,7 +841,7 @@ impl App {
     /// Ask the desktop for a file and open whatever comes back.
     fn pick(&mut self, proxy: &EventLoopProxy<UserEvent>) {
         if let Some(path) = pick_file(&self.window) {
-            self.open_path(path, Placement::Top, proxy);
+            self.open_file(path, proxy);
         }
     }
 
@@ -859,20 +931,44 @@ impl App {
     }
 
     fn step(&mut self, delta: isize, proxy: &EventLoopProxy<UserEvent>) {
-        // The bar's arrows are disabled in the empty state, but Alt Left is not.
-        if self.closed {
-            return;
+        if self.tabs.active_mut().step(delta) {
+            // Back and forward remember a file and nothing more, so they land
+            // at its top, whatever heading the link that first led there named.
+            self.navigated(Placement::Top, proxy);
         }
-        let Some(target) = self.cursor.checked_add_signed(delta) else {
-            return;
-        };
-        if target >= self.history.len() {
-            return;
-        }
-        self.cursor = target;
-        // Back and forward remember a file and nothing more, so they land at
-        // its top, whatever heading the link that first led there named.
+    }
+
+    /// A new tab with nothing in it yet, on screen: the empty state, with its
+    /// button for choosing a file, is the page a new tab opens on.
+    fn new_tab(&mut self, left_at: f64, proxy: &EventLoopProxy<UserEvent>) {
+        self.tabs.add_shown(Tab::empty(), left_at);
         self.navigated(Placement::Top, proxy);
+    }
+
+    fn select_tab(&mut self, index: usize, left_at: f64, proxy: &EventLoopProxy<UserEvent>) {
+        if let Some(placement) = self.tabs.select(index, left_at) {
+            self.navigated(placement, proxy);
+        }
+    }
+
+    /// A tab dragged along the strip. Nothing on screen changes but the strip.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        self.tabs.reorder(from, to);
+        // Drawn again even when nothing moved: the page has already put the
+        // tab where it was dropped, and this is what puts it back.
+        self.restrip();
+    }
+
+    fn close_tabs(&mut self, index: usize, scope: Scope, proxy: &EventLoopProxy<UserEvent>) {
+        match self.tabs.close_scope(index, scope) {
+            Closed::Nothing => {}
+            Closed::Behind => self.restrip(),
+            Closed::Shown(placement) => self.navigated(placement, proxy),
+            // The window keeps one tab whatever happens, so the last one gives
+            // up its document instead -- what Esc does, and as easy to undo.
+            // It does not quit: `only_one_key_quits`.
+            Closed::Only => self.close(proxy),
+        }
     }
 
     /// The four things that change together when what is on screen changes --
@@ -1286,12 +1382,59 @@ fn decode_message(body: &str) -> Option<UserEvent> {
         "quit" => Some(UserEvent::Quit),
         "back" => Some(UserEvent::Back),
         "forward" => Some(UserEvent::Forward),
-        "open" => Some(UserEvent::Open(message.get("href")?.as_str()?.to_string())),
+        "open" => Some(UserEvent::Open(
+            message.get("href")?.as_str()?.to_string(),
+            message
+                .get("tab")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+        )),
+        "tab-new" => Some(UserEvent::NewTab(left_at(&message))),
+        "tab" => Some(UserEvent::SelectTab(tab_index(&message)?, left_at(&message))),
+        "tab-close" => Some(UserEvent::CloseTabs(
+            tab_index(&message)?,
+            // The × and Ctrl W name no scope; the menu always does.
+            match message.get("scope") {
+                Some(scope) => Scope::named(scope.as_str()?)?,
+                None => Scope::This,
+            },
+        )),
+        // The page says what was dragged and how far, over the strip as it
+        // had drawn it, and where that lands is worked out here: see
+        // `tabs::landing`.
+        "tab-move" => {
+            let from = tab_index(&message)?;
+            let slots = message
+                .get("slots")?
+                .as_array()?
+                .iter()
+                .map(|slot| Some((slot.get(0)?.as_f64()?, slot.get(1)?.as_f64()?)))
+                .collect::<Option<Vec<_>>>()?;
+            let to = tabs::landing(&slots, from, message.get("by")?.as_f64()?)?;
+            Some(UserEvent::MoveTab(from, to))
+        }
         "copy-picture" => Some(UserEvent::CopyPicture(
             message.get("png")?.as_str()?.to_string(),
         )),
         _ => None,
     }
+}
+
+/// Which tab a message is about. Without one there is nothing to act on, and
+/// a number that is no place in a strip -- negative, fractional -- is not one.
+fn tab_index(message: &serde_json::Value) -> Option<usize> {
+    usize::try_from(message.get("index")?.as_u64()?).ok()
+}
+
+/// How far down the page was when the reader left the tab on screen. Missing
+/// or absurd is the top: the tab still changes, and comes back a little out of
+/// place, which is better than a tab that will not change at all.
+fn left_at(message: &serde_json::Value) -> f64 {
+    message
+        .get("scroll")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|offset| offset.is_finite() && *offset >= 0.0)
+        .unwrap_or(0.0)
 }
 
 /// The whole of `--help`, in a column wide enough for the longest set of keys.
@@ -1495,11 +1638,15 @@ mod tests {
         assert!(types.len() > 5, "the page seems to send nothing: {types:?}");
 
         for name in types {
-            // `open` and `copy-picture` carry something with them, and a
-            // message without it is rightly refused.
+            // `open`, `copy-picture` and the two that name a tab carry
+            // something with them, and a message without it is rightly refused.
             let body = match name {
                 "open" => format!("{{\"type\":\"{name}\",\"href\":\"mark://x\"}}"),
                 "copy-picture" => format!("{{\"type\":\"{name}\",\"png\":\"iVBORw0KGgo=\"}}"),
+                "tab" | "tab-close" => format!("{{\"type\":\"{name}\",\"index\":0}}"),
+                "tab-move" => format!(
+                    "{{\"type\":\"{name}\",\"index\":0,\"by\":0,\"slots\":[[0,90],[90,90]]}}"
+                ),
                 _ => format!("{{\"type\":\"{name}\"}}"),
             };
             assert!(
@@ -1587,6 +1734,138 @@ mod tests {
 
         let print = &css[css.rfind("@media print").expect("no print block")..];
         assert!(print.contains("#viewer,"), "an open diagram prints over the page");
+    }
+
+    /// The tab strip is the same three files again, with one difference: the
+    /// tabs themselves are built in app.js, so what holds the ends together is
+    /// the class names it gives them and the two calls Rust makes to draw them.
+    #[test]
+    fn the_tab_strip_is_wired_up() {
+        let shell = include_str!("assets/shell.html");
+        let js = include_str!("assets/app.js");
+        let css = include_str!("assets/style.css");
+        let rust = include_str!("main.rs");
+
+        for id in ["tabs", "tabs-list"] {
+            assert!(shell.contains(&format!("id=\"{id}\"")), "#{id} is gone");
+            assert!(
+                js.contains(&format!("getElementById(\"{id}\")")),
+                "app.js never reaches #{id}"
+            );
+            assert!(css.contains(&format!("#{id} {{")), "#{id} is never styled");
+        }
+        // The one way to a second tab that a reader can find without the keys.
+        assert!(
+            shell.contains("id=\"tabs-new\"") && js.contains("press(\"tabs-new\""),
+            "the button that opens a tab does nothing"
+        );
+
+        for class in ["tab", "tab-name", "tab-close"] {
+            assert!(
+                js.contains(&format!("className = \"{class}\"")),
+                "app.js builds no .{class}"
+            );
+            assert!(
+                css.contains(&format!(".{class} {{")),
+                ".{class} is built and never styled"
+            );
+        }
+
+        // The strip is a row above the bar, and what floats under the bar
+        // has to count both or it opens across one of them.
+        assert_eq!(
+            css.matches("top: calc(var(--tabs-height) + var(--bar-height)").count(),
+            2,
+            "the find bar or the theme menu opens across the tabs"
+        );
+
+        let print = &css[css.rfind("@media print").expect("no print block")..];
+        assert!(print.contains("#tabs,"), "the tabs print along with the page");
+        assert!(print.contains("#tab-menu,"), "an open tab menu prints");
+
+        // Every entry of a tab's menu is a scope Rust knows by the same word.
+        let menu = &shell[shell.find("id=\"tab-menu\"").expect("no tab menu")..];
+        let menu = &menu[..menu.find("</div>").expect("the menu never ends")];
+        let scopes: Vec<&str> = menu
+            .match_indices("value=\"")
+            .filter_map(|(at, _)| menu[at + 7..].split('"').next())
+            .collect();
+        assert!(scopes.len() >= 5, "the tab menu is nearly gone: {scopes:?}");
+        for scope in scopes {
+            assert!(
+                Scope::named(scope).is_some(),
+                "the tab menu offers {scope} and Rust does not know the word"
+            );
+        }
+
+        // The name of the call is written once in each language.
+        for call in ["setTabs", "setContent", "showTab"] {
+            assert!(
+                js.contains(&format!("{call}: function")),
+                "the page has no {call}"
+            );
+            assert!(
+                rust.contains(&format!("window.__mark.{call}(")),
+                "Rust never calls {call}"
+            );
+        }
+    }
+
+    /// A tab is named by its place in the strip, and the page may be a strip
+    /// behind. Whatever it sends has to be a place or be dropped, and a scroll
+    /// offset that is not a number is the top rather than a refusal.
+    #[test]
+    fn a_tab_message_names_a_tab_or_is_dropped() {
+        assert!(matches!(
+            decode_message(r#"{"type":"tab","index":2,"scroll":140.5}"#),
+            Some(UserEvent::SelectTab(2, offset)) if offset == 140.5
+        ));
+        assert!(matches!(
+            decode_message(r#"{"type":"tab","index":1,"scroll":"far"}"#),
+            Some(UserEvent::SelectTab(1, offset)) if offset == 0.0
+        ));
+        assert!(matches!(
+            decode_message(r#"{"type":"tab-new","scroll":-3}"#),
+            Some(UserEvent::NewTab(offset)) if offset == 0.0
+        ));
+        assert!(matches!(
+            decode_message(r#"{"type":"tab-close","index":1}"#),
+            Some(UserEvent::CloseTabs(1, Scope::This))
+        ));
+        assert!(matches!(
+            decode_message(r#"{"type":"tab-close","index":1,"scope":"right"}"#),
+            Some(UserEvent::CloseTabs(1, Scope::Right))
+        ));
+        assert!(matches!(
+            decode_message(
+                r#"{"type":"tab-move","index":2,"by":-400,"slots":[[0,90],[90,90],[180,90]]}"#
+            ),
+            Some(UserEvent::MoveTab(2, 0))
+        ));
+        for body in [
+            r#"{"type":"tab-close","index":1,"scope":"everything"}"#,
+            r#"{"type":"tab-close","index":1,"scope":4}"#,
+            r#"{"type":"tab-move","index":3}"#,
+            r#"{"type":"tab-move","index":3,"by":10,"slots":[[0,90]]}"#,
+            r#"{"type":"tab-move","index":0,"by":10,"slots":[[0,"wide"]]}"#,
+            r#"{"type":"tab-move","index":0,"by":"far","slots":[[0,90]]}"#,
+            r#"{"type":"tab"}"#,
+            r#"{"type":"tab","index":-1}"#,
+            r#"{"type":"tab-close","index":1.5}"#,
+            r#"{"type":"tab-close","index":"1"}"#,
+        ] {
+            assert!(decode_message(body).is_none(), "{body} was let through");
+        }
+
+        // A link is followed in place unless it says otherwise.
+        assert!(matches!(
+            decode_message(r#"{"type":"open","href":"mark://x"}"#),
+            Some(UserEvent::Open(_, false))
+        ));
+        assert!(matches!(
+            decode_message(r#"{"type":"open","href":"mark://x","tab":true}"#),
+            Some(UserEvent::Open(_, true))
+        ));
     }
 
     /// Who puts a copied diagram on the clipboard is decided in Rust, per

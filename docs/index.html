@@ -135,8 +135,16 @@
 
     <!-- The window, rebuilt rather than photographed: the bar below is the one
          from src/assets/shell.html, button for button, so it follows the
-         palette the reader picked at the top of this page. -->
+         palette the reader picked at the top of this page. The tabs above it
+         are the window's own strip, and they work: each is one of the three
+         panes, the same as the buttons above the window. -->
     <div class="window">
+      <div class="window-tabs" role="tablist" aria-label="The window's tabs">
+        <button type="button" class="mock-tab" role="tab" aria-selected="true" aria-controls="pane-doc" data-pane="doc"><span>README.md</span><i aria-hidden="true">&times;</i></button>
+        <button type="button" class="mock-tab" role="tab" aria-selected="false" aria-controls="pane-diagram" data-pane="diagram"><span>ARCHITECTURE.md</span><i aria-hidden="true">&times;</i></button>
+        <button type="button" class="mock-tab" role="tab" aria-selected="false" aria-controls="pane-maths" data-pane="maths"><span>MATHS.md</span><i aria-hidden="true">&times;</i></button>
+        <span class="mock-tab-new" title="New tab (Ctrl T)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></span>
+      </div>
       <div class="window-bar">
         <div class="bar-group">
           <span class="bar-icon" title="Open a file (Ctrl O)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
@@ -374,6 +382,18 @@
       </article>
 
       <article class="card">
+        <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V8a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2h8a2 2 0 0 1 2 2v7"/><path d="M2 19h20"/></svg></span>
+        <h3>Tabs</h3>
+        <p>
+          One window, as many documents as you like. <kbd>Ctrl</kbd> <kbd>T</kbd>
+          opens a tab and <kbd>Ctrl</kbd> click sends a link to one of its own.
+          Drag them into order, right-click to close the rest. Each keeps its
+          own history, place, zoom and view, and a file already open comes
+          forward instead of opening twice.
+        </p>
+      </article>
+
+      <article class="card">
         <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg></span>
         <h3>GFM and front matter</h3>
         <p>
@@ -561,6 +581,10 @@
       <div class="key-row"><span class="combo"><kbd>Shift</kbd><kbd>D</kbd></span><span class="what">Go back to following the system</span></div>
       <div class="key-row"><span class="combo"><kbd>Alt</kbd><kbd>←</kbd><span class="sep">/</span><kbd>→</kbd></span><span class="what">Go back and forward between documents</span></div>
       <div class="key-row"><span class="combo"><kbd>Home</kbd><span class="sep">/</span><kbd>End</kbd></span><span class="what">Top, bottom</span></div>
+      <div class="key-row"><span class="combo"><kbd>Ctrl</kbd><kbd>T</kbd></span><span class="what">Open a new tab</span></div>
+      <div class="key-row"><span class="combo"><kbd>Ctrl</kbd><kbd>W</kbd></span><span class="what">Close the tab</span></div>
+      <div class="key-row"><span class="combo"><kbd>Ctrl</kbd><kbd>Tab</kbd><span class="sep">/</span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Tab</kbd></span><span class="what">Next, previous tab</span></div>
+      <div class="key-row"><span class="combo"><kbd>Ctrl</kbd><span class="sep">+</span><kbd>click</kbd></span><span class="what">Open a link in a tab of its own</span></div>
       <div class="key-row"><span class="combo"><kbd>Ctrl</kbd><kbd>O</kbd></span><span class="what">Open a file</span></div>
       <div class="key-row"><span class="combo"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>O</kbd></span><span class="what">Show the file in its folder</span></div>
       <div class="key-row"><span class="combo"><kbd>Ctrl</kbd><kbd>P</kbd></span><span class="what">Print, or save as PDF</span></div>
@@ -580,7 +604,7 @@
   <div class="wrap">
     <div class="section-head">
       <p class="eyebrow">How it works</p>
-      <h2>One binary, six files</h2>
+      <h2>One binary, seven files</h2>
       <p>
         There is no bundled browser and no frontend build step. The stylesheet and
         the page script are compiled into the executable along with everything
@@ -633,6 +657,7 @@
   |-- <b>render.rs</b>     <span class="c">Markdown -&gt; HTML</span>
   |-- <b>protocol.rs</b>   <span class="c">the mark:// scheme</span>
   |-- <b>watcher.rs</b>    <span class="c">watch -&gt; live reload</span>
+  |-- <b>tabs.rs</b>       <span class="c">a history per tab</span>
   |-- <b>clipboard.rs</b>  <span class="c">a copied diagram, held</span>
   |-- <b>base64.rs</b>     <span class="c">pictures in and out as text</span>
   '-- <b>main.rs</b>       <span class="c">window, webview, history</span>
